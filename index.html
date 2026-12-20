@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CAD Viewer Studio</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+  <style>
+    :root { --ink:#1a1714; --paper:#efeae2; --sheet:#f7f4ee; --brass:#8a5a12; --well:#12110f; --line:#d9d1c5; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
+    button { cursor: pointer; font: inherit; }
+    main { display: flex; flex-direction: column; height: 100dvh; }
+    header, footer { background: var(--paper); }
+    header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 12px 16px; }
+    h1 { margin: 0; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; }
+    .readout { margin: 2px 0 0; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: rgba(26,23,20,.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .title { min-width: 0; flex: 1; }
+    .open { height: 44px; border: 0; border-radius: 999px; background: var(--ink); color: var(--paper); padding: 0 16px; font-size: 14px; font-weight: 500; }
+    .stage { position: relative; flex: 1; min-height: 0; background: var(--well); touch-action: none; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .note { pointer-events: none; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .note p { max-width: 22rem; margin: 0; background: rgba(247,244,238,.95); color: var(--ink); border-radius: 16px; padding: 12px 16px; text-align: center; font-size: 14px; }
+    footer { border-top: 1px solid var(--line); background: var(--sheet); padding: 12px; }
+    .views { display: flex; gap: 8px; overflow-x: auto; }
+    .views button { height: 44px; flex: 0 0 auto; border: 0; border-radius: 999px; padding: 0 16px; background: var(--paper); color: var(--ink); font-size: 14px; font-weight: 500; }
+    .views button.on { background: var(--brass); color: var(--paper); }
+    .hint { margin: 8px 4px 0; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: rgba(26,23,20,.7); }
+    input[type=file] { display: none; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.187.0",
+        "three/addons/controls/OrbitControls.js": "https://esm.sh/three@0.187.0/examples/jsm/controls/OrbitControls.js",
+        "three/addons/loaders/GLTFLoader.js": "https://esm.sh/three@0.187.0/examples/jsm/loaders/GLTFLoader.js",
+        "three/addons/loaders/STLLoader.js": "https://esm.sh/three@0.187.0/examples/jsm/loaders/STLLoader.js",
+        "three/addons/loaders/OBJLoader.js": "https://esm.sh/three@0.187.0/examples/jsm/loaders/OBJLoader.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="title">
+        <h1>CAD Viewer Studio</h1>
+        <p class="readout" id="readout">No model</p>
+      </div>
+      <button class="open" id="open" type="button">Open</button>
+      <input id="file" type="file" accept=".step,.stp,.stl,.obj,.glb,.gltf" />
+    </header>
+    <div class="stage" id="stage">
+      <div class="note" id="note"><p>Opening the model…</p></div>
+    </div>
+    <footer>
+      <div class="views" id="views">
+        <button type="button" data-view="iso" class="on">Iso</button>
+        <button type="button" data-view="top">Top</button>
+        <button type="button" data-view="front">Front</button>
+        <button type="button" data-view="side">Side</button>
+      </div>
+      <p class="hint" id="hint">Drag to orbit · two fingers to pan</p>
+    </footer>
+  </main>
+  <script src="./occt-import-js.js"></script>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { STLLoader } from "three/addons/loaders/STLLoader.js";
+    import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
+
+    const stage = document.getElementById("stage");
+    const readout = document.getElementById("readout");
+    const note = document.getElementById("note");
+    const hint = document.getElementById("hint");
+    let viewName = "iso";
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.position = "absolute";
+    renderer.domElement.style.inset = "0";
+    stage.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x12110f);
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 5000);
+    camera.up.set(0, 0, 1);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    scene.add(new THREE.HemisphereLight(0xf4efe6, 0x2a241c, 1.15));
+    const key = new THREE.DirectionalLight(0xfff6ea, 1.35);
+    key.position.set(-0.6, -1, 1.4);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0xc5d0dc, 0.45);
+    fill.position.set(1, 0.4, 0.3);
+    scene.add(fill);
+    const grid = new THREE.GridHelper(1200, 12, 0x3a342c, 0x2a261f);
+    grid.rotation.x = Math.PI / 2;
+    scene.add(grid);
+    const material = new THREE.MeshStandardMaterial({ color: 0xc4b49a, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide });
+    const root = new THREE.Group();
+    scene.add(root);
+
+    function resize() {
+      const w = stage.clientWidth, h = stage.clientHeight;
+      if (!w || !h) return;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+    new ResizeObserver(resize).observe(stage);
+    resize();
+
+    function frame(next) {
+      const box = new THREE.Box3().setFromObject(root);
+      if (box.isEmpty()) return;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const dist = (Math.max(size.length() * 0.5, 1) / Math.sin((camera.fov * Math.PI) / 360)) * 1.2;
+      const dir = next === "top" ? new THREE.Vector3(0, -0.02, 1)
+        : next === "front" ? new THREE.Vector3(0, -1, 0.28)
+        : next === "side" ? new THREE.Vector3(1, 0, 0.28)
+        : new THREE.Vector3(1, -1.15, 0.82);
+      camera.up.set(0, 0, 1);
+      camera.position.copy(center).addScaledVector(dir.normalize(), dist);
+      camera.near = Math.max(dist / 400, 0.01);
+      camera.far = dist * 30;
+      camera.updateProjectionMatrix();
+      controls.target.copy(center);
+      controls.update();
+      grid.position.z = box.min.z;
+      viewName = next;
+      for (const button of document.querySelectorAll("#views button")) {
+        button.classList.toggle("on", button.dataset.view === next);
+      }
+    }
+
+    function clearRoot() {
+      while (root.children.length) {
+        const child = root.children.pop();
+        child.traverse((obj) => obj.geometry?.dispose());
+      }
+    }
+
+    function showObject(object, name) {
+      clearRoot();
+      object.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.material = material;
+          obj.geometry.computeVertexNormals();
+        }
+      });
+      root.add(object);
+      const box = new THREE.Box3().setFromObject(root);
+      const size = box.getSize(new THREE.Vector3());
+      let triangles = 0;
+      root.traverse((obj) => {
+        if (!obj.isMesh) return;
+        const pos = obj.geometry.getAttribute("position");
+        const index = obj.geometry.getIndex();
+        if (pos) triangles += index ? index.count / 3 : pos.count / 3;
+      });
+      readout.textContent = `${name} · ${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`;
+      hint.textContent = `${Math.round(triangles).toLocaleString()} triangles · Drag to orbit · two fingers to pan`;
+      frame("iso");
+      note.hidden = true;
+    }
+
+    async function loadStep(buf, name) {
+      const occt = await globalThis.occtimportjs({
+        locateFile: (file) => file.endsWith(".wasm") ? "./occt-import-js.wasm" : file,
+      });
+      const result = occt.ReadStepFile(new Uint8Array(buf), null);
+      const meshes = result.meshes || [];
+      if (!result.success || !meshes.length) throw new Error("The STEP file did not contain a solid the kernel could read.");
+      const group = new THREE.Group();
+      for (const mesh of meshes) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(mesh.attributes.position.array), 3));
+        if (mesh.index?.array) geo.setIndex(Array.from(mesh.index.array));
+        group.add(new THREE.Mesh(geo, material));
+      }
+      showObject(group, name.replace(/\.(step|stp)$/i, ""));
+    }
+
+    async function loadBuffer(buf, name) {
+      const lower = name.toLowerCase();
+      if (lower.endsWith(".step") || lower.endsWith(".stp")) return loadStep(buf, name);
+      if (lower.endsWith(".stl")) return showObject(new THREE.Mesh(new STLLoader().parse(buf), material), name.replace(/\.stl$/i, ""));
+      if (lower.endsWith(".obj")) return showObject(new OBJLoader().parse(new TextDecoder().decode(buf)), name.replace(/\.obj$/i, ""));
+      const gltf = await new GLTFLoader().parseAsync(buf, "");
+      showObject(gltf.scene, name.replace(/\.(glb|gltf)$/i, ""));
+    }
+
+    async function openFile(file) {
+      note.hidden = false;
+      note.querySelector("p").textContent = `Reading ${file.name}…`;
+      try {
+        await loadBuffer(await file.arrayBuffer(), file.name);
+      } catch (err) {
+        note.hidden = false;
+        note.querySelector("p").textContent = err instanceof Error ? err.message : "That file did not open.";
+      }
+    }
+
+    document.getElementById("open").onclick = () => document.getElementById("file").click();
+    document.getElementById("file").onchange = (event) => {
+      const file = event.target.files?.[0];
+      if (file) openFile(file);
+      event.target.value = "";
+    };
+    stage.addEventListener("dragover", (event) => event.preventDefault());
+    stage.addEventListener("drop", (event) => {
+      event.preventDefault();
+      const file = event.dataTransfer.files[0];
+      if (file) openFile(file);
+    });
+    for (const button of document.querySelectorAll("#views button")) {
+      button.onclick = () => frame(button.dataset.view);
+    }
+
+    (function tick() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(tick); })();
+
+    try {
+      const res = await fetch("./whitefish-mountain-1m.glb");
+      if (!res.ok) throw new Error("The Whitefish model is missing.");
+      await loadBuffer(await res.arrayBuffer(), "Whitefish Mountain 1:9000.glb");
+    } catch (err) {
+      note.hidden = false;
+      note.querySelector("p").textContent = err instanceof Error ? err.message : "The model did not open.";
+    }
+  </script>
+</body>
+</html>
